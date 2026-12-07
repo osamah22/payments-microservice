@@ -5,19 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
+	walletv1 "github.com/osamah22/payments-microservice/gen/wallet/v1"
+	"github.com/osamah22/payments-microservice/internal/platform/authn"
 	"github.com/osamah22/payments-microservice/internal/platform/config"
+	"github.com/osamah22/payments-microservice/internal/platform/grpcx"
 	"github.com/osamah22/payments-microservice/internal/platform/httpx"
 	"github.com/osamah22/payments-microservice/internal/platform/idempotency"
 	"github.com/osamah22/payments-microservice/internal/platform/logging"
 	"github.com/osamah22/payments-microservice/internal/platform/postgres"
 	"github.com/osamah22/payments-microservice/internal/platform/redis"
 	"github.com/osamah22/payments-microservice/internal/wallet"
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
 )
 
 // version is stamped at build time: go build -ldflags "-X main.version=v1.2.3".
@@ -59,6 +67,12 @@ func main() {
 	} else {
 		logger.Info("connected to redis")
 	}
+	pub, err := authn.ReadPublicKey(cfg.PublicKeyFile)
+	if err != nil {
+		logger.Error("read auth public key", "err", err)
+		os.Exit(1)
+	}
+	verifier := authn.NewVerifier(pub)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +94,18 @@ func main() {
 	keys := idempotency.NewStore(pool, rdb)
 	wallet.NewHandler(svc, keys).Register(mux)
 	mux.HandleFunc("/", httpx.NotFound)
+	public := healthpb.Health_ServiceDesc.ServiceName
+	grpcSrv := grpcx.NewServer(logger, verifier.UnaryInterceptor(public))
+	walletv1.RegisterWalletServiceServer(grpcSrv, wallet.NewGRPCServer(svc, keys))
+	healthSrv := health.NewServer()
+	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
+	// Reflection shows your schema to outside visitors (similar to openAPI)
+	// used only in development.
+	if cfg.Env == "development" {
+		reflection.Register(grpcSrv)
+	}
 
+	// The same service, over gRPC
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpx.Chain(mux,
@@ -106,16 +131,36 @@ func main() {
 		}
 	}()
 
+	lis, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		logger.Error("grpc listen", "err", err)
+		os.Exit(1)
+	}
+	go func() {
+		logger.Info("grpc server listening", "addr", cfg.GRPCAddr)
+		if err := grpcSrv.Serve(lis); err != nil {
+			logger.Error("grpc server failed", "err", err)
+			os.Exit(1)
+		}
+	}()
 	<-ctx.Done()
 	logger.Info("shutting down gracefully")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("shutdown failed", "err", err)
-	}
-	logger.Info("server stopped")
+	// Health checks fails first so load balancers stop sending us traffic.
+	healthSrv.Shutdown()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("http shutdown failed", "err", err)
+		}
+	})
+	wg.Go(func() { grpcx.Shutdown(ctx, grpcSrv) })
+	wg.Wait()
+	logger.Info("servers stopped")
 
 	// Close the pool last: requests that were still finishing needed it.
 	pool.Close()

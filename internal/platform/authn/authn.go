@@ -3,10 +3,13 @@ package authn
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -81,13 +84,13 @@ type userIDKey struct{}
 // it returns 401.
 func (v *Verifier) Require(next http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		parts := strings.Split(r.Header.Get("Authorization"), " ")
-		if len(parts) != 2 || parts[0] != "Bearer" || parts[1] == "" {
+		token := bearer(r.Header.Get("Authorization"))
+		if token == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			httpx.Error(w, r, ErrMissingToken)
 			return
 		}
-		id, err := v.Verify(parts[1])
+		id, err := v.Verify(token)
 		if err != nil {
 			slog.InfoContext(r.Context(), "access token refused", "err", err)
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
@@ -100,8 +103,47 @@ func (v *Verifier) Require(next http.Handler) http.HandlerFunc {
 	}
 }
 
+// bearer takes Authorization header value and extracts tokens from it.
+// returns "" if header is not valid.
+func bearer(value string) string {
+	parts := strings.Split(value, " ")
+	if len(parts) != 2 || parts[0] != "Bearer" || parts[1] == "" {
+		return ""
+	}
+	return parts[1]
+}
+
+// withUser returns a context's copy with the caller's user_id.
+// it also add that user_id to logging.
+func withUser(ctx context.Context, uid uuid.UUID) context.Context {
+	ctx = context.WithValue(ctx, userIDKey{}, uid)
+	return logging.With(ctx, slog.String("user_id", uid.String()))
+}
+
 // UserID returns the ID of the current user (from ctx)
 func UserID(ctx context.Context) (uuid.UUID, bool) {
 	id, ok := ctx.Value(userIDKey{}).(uuid.UUID)
 	return id, ok
+}
+
+// ReadPublicKey reads an Ed25519 public key from a PEM file, in the PKIX
+// format that openssl pkey -pubout writes.
+func ReadPublicKey(path string) (ed25519.PublicKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return nil, fmt.Errorf("%s: no PEM public key", path)
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	ed, ok := key.(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%s: a %T, not ed25519 key", path, key)
+	}
+	return ed, nil
 }
