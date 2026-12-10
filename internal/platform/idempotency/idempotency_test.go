@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fiston-user/payments/internal/platform/idempotency"
+	"github.com/fiston-user/payments/internal/platform/postgres"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/osamah22/payments-microservice/internal/platform/idempotency"
-	"github.com/osamah22/payments-microservice/internal/platform/postgres"
 )
 
 // newStore uses the database in WALLET_TEST_DATABASE_URL: every service's

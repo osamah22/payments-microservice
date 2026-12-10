@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osamah22/payments-microservice/internal/platform/httpx"
+	"github.com/fiston-user/payments/internal/platform/httpx"
 )
 
 func TestDecodeJSON(t *testing.T) {

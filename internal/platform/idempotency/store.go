@@ -8,9 +8,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/fiston-user/payments/internal/platform/postgres"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/osamah22/payments-microservice/internal/platform/postgres"
 	"github.com/redis/go-redis/v9"
 )
 

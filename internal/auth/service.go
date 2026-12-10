@@ -1,3 +1,5 @@
+// Package auth is the auth service: users, passwords, and the tokens that
+// prove who a request comes from.
 package auth
 
 import (
@@ -11,34 +13,32 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/fiston-user/payments/internal/auth/authdb"
+	"github.com/fiston-user/payments/internal/platform/apperr"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/osamah22/payments-microservice/internal/auth/authdb"
-	"github.com/osamah22/payments-microservice/internal/platform/apperr"
 )
 
+// Errors clients see. Login and refresh failures say as little as possible.
 var (
 	ErrEmailTaken          = fmt.Errorf("%w: email already registered", apperr.ErrConflict)
 	ErrInvalidCredentials  = fmt.Errorf("%w: invalid email or password", apperr.ErrUnauthenticated)
 	ErrInvalidRefreshToken = fmt.Errorf("%w: invalid refresh token", apperr.ErrUnauthenticated)
-	ErrUserNotFound        = fmt.Errorf("user: %w", apperr.ErrNotFound)
+	ErrUserNotFound        = fmt.Errorf("user %w", apperr.ErrNotFound)
 )
 
-// User is a registered user. It has no password hash on purpose
+// User is a registered user. It has no password hash on purpose: nothing
+// outside this package ever needs it.
 type User struct {
 	ID        uuid.UUID
 	Email     string
 	CreatedAt time.Time
 }
 
-func toUser(u authdb.User) *User {
-	return &User{
-		ID:        u.ID,
-		Email:     u.Email,
-		CreatedAt: u.CreatedAt,
-	}
+func toUser(u authdb.User) User {
+	return User{ID: u.ID, Email: u.Email, CreatedAt: u.CreatedAt}
 }
 
 // Tokens are what a login or a refresh returns.
@@ -48,6 +48,8 @@ type Tokens struct {
 	Refresh   string        // opaque, used once, to get the next Tokens
 }
 
+// Service is the auth service's business logic. Its queries are simple, so it
+// uses the generated code directly, without a store in between.
 type Service struct {
 	pool       *pgxpool.Pool
 	q          *authdb.Queries
@@ -56,9 +58,12 @@ type Service struct {
 	dummyHash  string
 }
 
-// NewService creates a new service
+// NewService returns a Service that keeps users and refresh tokens in pool's
+// database, and signs access tokens with signer.
 func NewService(pool *pgxpool.Pool, signer *Signer, refreshTTL time.Duration) *Service {
-	dummy, _ := HashPassword(context.Background(), rand.Text())
+	// What Login checks a password against when the email isn't registered.
+	// Its password is random, and thrown away.
+	dummy, _ := HashPassword(context.Background(), rand.Text()) // only fails if canceled
 	return &Service{
 		pool:       pool,
 		q:          authdb.New(pool),
@@ -68,7 +73,8 @@ func NewService(pool *pgxpool.Pool, signer *Signer, refreshTTL time.Duration) *S
 	}
 }
 
-func (s *Service) Register(ctx context.Context, email, password string) (*User, error) {
+// Register creates a user. Emails are unique without regard to case.
+func (s *Service) Register(ctx context.Context, email, password string) (User, error) {
 	email = strings.TrimSpace(email)
 	var v apperr.ValidationError
 	if addr, err := mail.ParseAddress(email); err != nil || addr.Address != email || len(email) > 254 {
@@ -79,19 +85,19 @@ func (s *Service) Register(ctx context.Context, email, password string) (*User, 
 		v.Add("password", "must be 12 to 128 characters long")
 	}
 	if err := v.Err(); err != nil {
-		return nil, err
+		return User{}, err
 	}
 
 	hash, err := HashPassword(ctx, password)
 	if err != nil {
-		return nil, err
+		return User{}, err
 	}
 	u, err := s.q.CreateUser(ctx, authdb.CreateUserParams{Email: email, PasswordHash: hash})
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
-		return nil, ErrEmailTaken // unique_violation
+		return User{}, ErrEmailTaken // unique_violation
 	}
 	if err != nil {
-		return nil, fmt.Errorf("create user: %w", err)
+		return User{}, fmt.Errorf("create user: %w", err)
 	}
 	return toUser(u), nil
 }
@@ -207,13 +213,13 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 }
 
 // User returns the user with the given ID.
-func (s *Service) User(ctx context.Context, id uuid.UUID) (*User, error) {
+func (s *Service) User(ctx context.Context, id uuid.UUID) (User, error) {
 	u, err := s.q.GetUser(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrUserNotFound
+		return User{}, ErrUserNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get user: %w", err)
+		return User{}, fmt.Errorf("get user: %w", err)
 	}
 	return toUser(u), nil
 }

@@ -11,12 +11,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/osamah22/payments-microservice/internal/auth"
-	"github.com/osamah22/payments-microservice/internal/platform/authn"
-	"github.com/osamah22/payments-microservice/internal/platform/config"
-	"github.com/osamah22/payments-microservice/internal/platform/httpx"
-	"github.com/osamah22/payments-microservice/internal/platform/logging"
-	"github.com/osamah22/payments-microservice/internal/platform/postgres"
+	"github.com/fiston-user/payments/internal/auth"
+	"github.com/fiston-user/payments/internal/platform/authn"
+	"github.com/fiston-user/payments/internal/platform/config"
+	"github.com/fiston-user/payments/internal/platform/httpx"
+	"github.com/fiston-user/payments/internal/platform/logging"
+	"github.com/fiston-user/payments/internal/platform/postgres"
 )
 
 // version is stamped at build time: go build -ldflags "-X main.version=v1.2.3".
@@ -39,22 +39,21 @@ func main() {
 	slog.SetDefault(logger)
 	logger.Info("starting", "env", cfg.Env, "log_level", cfg.LogLevel.String())
 
-	// Read the signing key before touching the database: without it, we
-	// can't issue a single token, so there's no point starting.
-	key, err := auth.ReadPrivateKey(cfg.PrivateKeyPath)
-	if err != nil {
-		logger.Error("read signing key", "err", err)
-		os.Exit(1)
-	}
-	signer := auth.NewSigner(key, cfg.AccessTokenTTL)
-	logger.Info("loaded signing key", "kid", authn.KeyID(signer.PublicKey()))
-
 	pool, err := postgres.NewPool(context.Background(), cfg.DatabaseURL, int32(cfg.DBMaxConns))
 	if err != nil {
 		logger.Error("connect to postgres", "err", err)
 		os.Exit(1)
 	}
 	logger.Info("connected to postgres", "max_conns", pool.Config().MaxConns)
+
+	// The private key signs access tokens. Without it, we can't do our job.
+	key, err := auth.ReadPrivateKey(cfg.PrivateKeyFile)
+	if err != nil {
+		logger.Error("read signing key", "err", err)
+		os.Exit(1)
+	}
+	signer := auth.NewSigner(key, cfg.AccessTTL)
+	logger.Info("signing key loaded", "kid", authn.KeyID(signer.PublicKey()))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -71,9 +70,8 @@ func main() {
 		httpx.WriteJSON(w, r, http.StatusOK, map[string]string{"status": "ready"})
 	})
 
-	// The auth API, and a JSON 404 for everything else. It verifies its own
-	// access tokens with the public half of the key it signs them with.
-	svc := auth.NewService(pool, signer, cfg.RefreshTokenTTL)
+	// The auth API, and a JSON 404 for everything else.
+	svc := auth.NewService(pool, signer, cfg.RefreshTTL)
 	auth.NewHandler(svc, authn.NewVerifier(signer.PublicKey())).Register(mux)
 	mux.HandleFunc("/", httpx.NotFound)
 

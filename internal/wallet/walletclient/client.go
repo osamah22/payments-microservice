@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	walletv1 "github.com/osamah22/payments-microservice/gen/wallet/v1"
-	"github.com/osamah22/payments-microservice/internal/platform/grpcx"
+	walletv1 "github.com/fiston-user/payments/gen/wallet/v1"
+	"github.com/fiston-user/payments/internal/platform/grpcx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )

@@ -4,8 +4,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/osamah22/payments-microservice/internal/platform/config"
-	"github.com/osamah22/payments-microservice/internal/platform/logging"
+	"github.com/fiston-user/payments/internal/platform/config"
+	"github.com/fiston-user/payments/internal/platform/logging"
 )
 
 // Config is everything the wallet service reads from its environment.
@@ -27,8 +27,8 @@ type Config struct {
 func loadConfig(env *config.Env) (Config, error) {
 	c := Config{
 		Env:             env.OneOf("APP_ENV", "development", "development", "production"),
-		HTTPAddr:        env.String("WALLET_HTTP_ADDR", ":8082"),
-		GRPCAddr:        env.String("WALLET_GRPC_ADDR", ":9092"),
+		HTTPAddr:        env.String("WALLET_HTTP_ADDR", ":8081"),
+		GRPCAddr:        env.String("WALLET_GRPC_ADDR", ":9081"),
 		ShutdownTimeout: env.Duration("WALLET_SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:        config.Parse(env, "LOG_LEVEL", slog.LevelInfo, logging.ParseLevel),
 		DatabaseURL:     env.Required("WALLET_DATABASE_URL"),

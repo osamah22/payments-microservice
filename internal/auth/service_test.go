@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fiston-user/payments/internal/auth"
+	"github.com/fiston-user/payments/internal/platform/authn"
+	"github.com/fiston-user/payments/internal/platform/postgres"
 	"github.com/google/uuid"
-	"github.com/osamah22/payments-microservice/internal/auth"
-	"github.com/osamah22/payments-microservice/internal/platform/authn"
-	"github.com/osamah22/payments-microservice/internal/platform/postgres"
 )
 
 // newService returns a Service on the database in AUTH_TEST_DATABASE_URL,

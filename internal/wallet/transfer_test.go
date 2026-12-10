@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/fiston-user/payments/internal/wallet"
 	"github.com/google/uuid"
-	"github.com/osamah22/payments-microservice/internal/wallet"
 )
 
 // usd is an amount of US cents.

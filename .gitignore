@@ -1,36 +1,3 @@
-# Build output
-/bin/
-/dist/
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-
-# Tests and coverage
-*.test
-*.out
-coverage.*
-*.coverprofile
-
-# Go workspaces (local only)
-go.work
-go.work.sum
-
-# Secrets / local env
+bin/
+# Private keys and other secrets: never in git.
 secrets/
-.env
-.env.*
-!.env.example
-
-# Editors and OS
-.vscode/
-.idea/
-*.swp
-*~
-.DS_Store
-
-# Local SQL formatter setup
-.sqlfluff
-scripts/sqlfluff
-scripts/sqlfmt.py

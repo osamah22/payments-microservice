@@ -1,10 +1,12 @@
+# What buf generate makes from our .proto files, and where it puts it.
 version: v2
+# Delete gen/ first, so the code of a removed .proto file goes too.
 clean: true
-managed: 
+managed:
   enabled: true
-  override: 
+  override:
     - file_option: go_package_prefix
-      value: github.com/osamah22/payments-microservice/gen
+      value: github.com/fiston-user/payments/gen
 plugins:
   - local: protoc-gen-go
     out: gen

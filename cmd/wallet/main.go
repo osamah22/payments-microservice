@@ -13,16 +13,16 @@ import (
 	"syscall"
 	"time"
 
-	walletv1 "github.com/osamah22/payments-microservice/gen/wallet/v1"
-	"github.com/osamah22/payments-microservice/internal/platform/authn"
-	"github.com/osamah22/payments-microservice/internal/platform/config"
-	"github.com/osamah22/payments-microservice/internal/platform/grpcx"
-	"github.com/osamah22/payments-microservice/internal/platform/httpx"
-	"github.com/osamah22/payments-microservice/internal/platform/idempotency"
-	"github.com/osamah22/payments-microservice/internal/platform/logging"
-	"github.com/osamah22/payments-microservice/internal/platform/postgres"
-	"github.com/osamah22/payments-microservice/internal/platform/redis"
-	"github.com/osamah22/payments-microservice/internal/wallet"
+	walletv1 "github.com/fiston-user/payments/gen/wallet/v1"
+	"github.com/fiston-user/payments/internal/platform/authn"
+	"github.com/fiston-user/payments/internal/platform/config"
+	"github.com/fiston-user/payments/internal/platform/grpcx"
+	"github.com/fiston-user/payments/internal/platform/httpx"
+	"github.com/fiston-user/payments/internal/platform/idempotency"
+	"github.com/fiston-user/payments/internal/platform/logging"
+	"github.com/fiston-user/payments/internal/platform/postgres"
+	"github.com/fiston-user/payments/internal/platform/redis"
+	"github.com/fiston-user/payments/internal/wallet"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/reflection"
@@ -67,6 +67,9 @@ func main() {
 	} else {
 		logger.Info("connected to redis")
 	}
+
+	// The auth service's public key: enough to check access tokens, and
+	// useless for making them.
 	pub, err := authn.ReadPublicKey(cfg.PublicKeyFile)
 	if err != nil {
 		logger.Error("read auth public key", "err", err)
@@ -89,23 +92,29 @@ func main() {
 		httpx.WriteJSON(w, r, http.StatusOK, map[string]string{"status": "ready"})
 	})
 
-	// The wallet API, and a JSON 404 for everything else.
+	// The wallet API, where every route needs an access token, and a JSON 404
+	// for everything else.
 	svc := wallet.NewService(wallet.NewStore(pool))
 	keys := idempotency.NewStore(pool, rdb)
-	wallet.NewHandler(svc, keys).Register(mux)
+	api := http.NewServeMux()
+	wallet.NewHandler(svc, keys).Register(api)
+	api.HandleFunc("/", httpx.NotFound)
+	mux.Handle("/v1/", verifier.Require(api))
 	mux.HandleFunc("/", httpx.NotFound)
+
+	// The same service, over gRPC, for our other services. Every RPC needs an
+	// access token, except health checks.
 	public := healthpb.Health_ServiceDesc.ServiceName
 	grpcSrv := grpcx.NewServer(logger, verifier.UnaryInterceptor(public))
 	walletv1.RegisterWalletServiceServer(grpcSrv, wallet.NewGRPCServer(svc, keys))
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
-	// Reflection shows your schema to outside visitors (similar to openAPI)
-	// used only in development.
+	// Reflection lets tools like grpcurl discover our API. Handy in
+	// development; in production, the contract is the .proto file.
 	if cfg.Env == "development" {
 		reflection.Register(grpcSrv)
 	}
 
-	// The same service, over gRPC
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpx.Chain(mux,
@@ -143,22 +152,23 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+
 	<-ctx.Done()
 	logger.Info("shutting down gracefully")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
-	// Health checks fails first so load balancers stop sending us traffic.
+	// Health checks fail first, so load balancers stop sending us traffic.
+	// Then both servers drain at the same time, within one deadline.
 	healthSrv.Shutdown()
-
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			logger.Error("http shutdown failed", "err", err)
 		}
 	})
-	wg.Go(func() { grpcx.Shutdown(ctx, grpcSrv) })
+	wg.Go(func() { grpcx.Shutdown(shutdownCtx, grpcSrv) })
 	wg.Wait()
 	logger.Info("servers stopped")
 

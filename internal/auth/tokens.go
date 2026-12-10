@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -10,27 +11,22 @@ import (
 	"os"
 	"time"
 
+	"github.com/fiston-user/payments/internal/platform/authn"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-
-	"github.com/osamah22/payments-microservice/internal/platform/authn"
-	"golang.org/x/crypto/ed25519"
 )
 
-// Signer issues tokens
+// Signer issues access tokens: short-lived JWTs, signed with the auth
+// service's Ed25519 private key. No other service ever has that key.
 type Signer struct {
 	key   ed25519.PrivateKey
 	keyID string
 	ttl   time.Duration
 }
 
-// NewSigner creates a new signer
+// NewSigner returns a Signer whose tokens are valid for ttl.
 func NewSigner(key ed25519.PrivateKey, ttl time.Duration) *Signer {
-	return &Signer{
-		key:   key,
-		keyID: authn.KeyID(key.Public().(ed25519.PublicKey)),
-		ttl:   ttl,
-	}
+	return &Signer{key: key, keyID: authn.KeyID(key.Public().(ed25519.PublicKey)), ttl: ttl}
 }
 
 // PublicKey returns the key that verifies the Signer's tokens.
@@ -38,7 +34,8 @@ func (s *Signer) PublicKey() ed25519.PublicKey {
 	return s.key.Public().(ed25519.PublicKey)
 }
 
-// Issue creates a new access token for a user
+// Issue returns an access token for the user, issued at now. Taking the time
+// as an argument lets tests issue tokens that have already expired.
 func (s *Signer) Issue(userID uuid.UUID, now time.Time) (string, error) {
 	claims := jwt.RegisteredClaims{
 		Issuer:    authn.Issuer,
@@ -46,7 +43,7 @@ func (s *Signer) Issue(userID uuid.UUID, now time.Time) (string, error) {
 		Audience:  jwt.ClaimStrings{authn.Audience},
 		IssuedAt:  jwt.NewNumericDate(now),
 		ExpiresAt: jwt.NewNumericDate(now.Add(s.ttl)),
-		ID:        uuid.NewString(),
+		ID:        uuid.NewString(), // unique per token, for logs and audits
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
 	token.Header["kid"] = s.keyID
@@ -57,7 +54,8 @@ func (s *Signer) Issue(userID uuid.UUID, now time.Time) (string, error) {
 	return signed, nil
 }
 
-// ReadPrivateKey reads Ed25519 private key file.
+// ReadPrivateKey reads an Ed25519 private key from a PEM file, in the PKCS #8
+// format that openssl genpkey writes.
 func ReadPrivateKey(path string) (ed25519.PrivateKey, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -69,7 +67,7 @@ func ReadPrivateKey(path string) (ed25519.PrivateKey, error) {
 	}
 	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("%s: parse key: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	ed, ok := key.(ed25519.PrivateKey)
 	if !ok {

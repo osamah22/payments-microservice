@@ -6,26 +6,33 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/osamah22/payments-microservice/internal/platform/httpx"
+	"github.com/fiston-user/payments/internal/platform/httpx"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
-// requestIDKey. Note: this name is shared between grpcx and
-// httpx packages, change carefully.
+// requestIDKey carries request IDs between services: httpx.RequestIDHeader,
+// as gRPC metadata, whose keys are always lowercase.
 const requestIDKey = "x-request-id"
 
-// NewServer returns a gRPC server.
+// NewServer returns a gRPC server with our interceptors, outermost first:
+// request IDs, logging, panic recovery, error mapping, and then the service's
+// own, like authentication.
 func NewServer(logger *slog.Logger, interceptors ...grpc.UnaryServerInterceptor) *grpc.Server {
 	chain := append([]grpc.UnaryServerInterceptor{
-		RequestID, Log(logger), Recover(logger),
+		RequestID, Log(logger), Recover(logger), Errors,
 	}, interceptors...)
 	return grpc.NewServer(grpc.ChainUnaryInterceptor(chain...))
 }
 
-func RequestID(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+// RequestID gives every RPC a request ID: the one the caller sent, if it's
+// valid, or a new one. Like httpx.RequestID, it puts the ID in the context,
+// and on every log line, and sends it back in the response headers.
+func RequestID(
+	ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
+) (any, error) {
 	var sent string
 	if v := metadata.ValueFromIncomingContext(ctx, requestIDKey); len(v) > 0 {
 		sent = v[0]
@@ -35,10 +42,14 @@ func RequestID(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler gr
 	return handler(ctx, req)
 }
 
+// Log logs one line per RPC when it completes: the method, the status code
+// and the duration. Server faults are logged as errors.
 func Log(logger *slog.Logger) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+	return func(
+		ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
+	) (any, error) {
 		start := time.Now()
-		resp, err = handler(ctx, req)
+		resp, err := handler(ctx, req)
 		code := status.Code(err)
 		level := slog.LevelInfo
 		if code == codes.Internal || code == codes.Unknown {
@@ -53,10 +64,13 @@ func Log(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
-// Recover turns a panic in a handler into an Internal error.
-// It also logs the error.
+// Recover turns a panic in a handler into an Internal error, and logs it with
+// its stack trace. grpc-go doesn't recover panics: without this, one bad
+// request takes the whole server down.
 func Recover(logger *slog.Logger) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+	return func(
+		ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
+	) (resp any, err error) {
 		defer func() {
 			if v := recover(); v != nil {
 				logger.ErrorContext(ctx, "panic recovered",
@@ -71,6 +85,8 @@ func Recover(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
+// Errors turns the errors that handlers return into statuses, with ToStatus.
+// Internal errors are logged, and the client only sees a generic message.
 func Errors(
 	ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
 ) (any, error) {
@@ -85,7 +101,8 @@ func Errors(
 	return nil, s.Err()
 }
 
-// Shutdown stops gracefully. It stops coming request and finish the running ones.
+// Shutdown stops s gracefully: it stops taking new RPCs, and waits for the
+// running ones to finish. If ctx ends first, it cancels them.
 func Shutdown(ctx context.Context, s *grpc.Server) {
 	done := make(chan struct{})
 	go func() {

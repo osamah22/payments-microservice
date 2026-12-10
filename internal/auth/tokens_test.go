@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fiston-user/payments/internal/auth"
+	"github.com/fiston-user/payments/internal/platform/authn"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	"github.com/osamah22/payments-microservice/internal/auth"
-	"github.com/osamah22/payments-microservice/internal/platform/authn"
 )
 
 func TestAccessToken(t *testing.T) {

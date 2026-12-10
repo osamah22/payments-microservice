@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/osamah22/payments-microservice/internal/platform/apperr"
+	"github.com/fiston-user/payments/internal/platform/apperr"
 )
 
 // HandlerFunc is an HTTP handler that returns its error instead of writing it.

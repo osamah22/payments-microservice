@@ -13,14 +13,17 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
+// Params are argon2id's cost settings. Every hash records the ones it was
+// made with, so we can raise them later, and old hashes still verify.
 type Params struct {
-	Memory  uint32
-	Time    uint32
+	Memory  uint32 // in KiB
+	Time    uint32 // passes over the memory
 	Threads uint8
 }
 
-// RFC 9106's second recommendation: 64MiB, 3 passes, 4 lanes.
-// 50ms
+// DefaultParams is RFC 9106's second recommendation: 64 MiB of memory, three
+// passes and four lanes. About 50 ms here, and very expensive for anyone
+// guessing passwords on GPUs.
 var DefaultParams = Params{Memory: 64 * 1024, Time: 3, Threads: 4}
 
 const (
@@ -30,7 +33,8 @@ const (
 
 var errMalformedHash = errors.New("malformed password hash")
 
-// hashSlots limits how many hashes run at once.
+// hashSlots limits how many hashes run at once. Each one holds 64 MiB, so a
+// burst of logins waits here, instead of running us out of memory.
 var hashSlots = make(chan struct{}, runtime.GOMAXPROCS(0))
 
 // b64 is the PHC string format's base64: standard alphabet, no padding.

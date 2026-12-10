@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/osamah22/payments-microservice/internal/platform/httpx"
+	"github.com/fiston-user/payments/internal/platform/httpx"
 )
 
 // The headers: the key a client sends, and the one that marks a replay.

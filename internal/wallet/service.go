@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/fiston-user/payments/internal/platform/apperr"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/osamah22/payments-microservice/internal/platform/apperr"
 )
 
 // SettlementAccount names the system account that funds deposits: the money
@@ -38,6 +38,7 @@ type Money struct {
 // HTTP, so every way into the service gets the same rules.
 type Service struct {
 	store *Store
+	user  *uuid.UUID // set by As: the one owner whose wallets we see
 }
 
 // NewService returns a Service that keeps its data in store.
@@ -48,7 +49,13 @@ func NewService(store *Store) *Service {
 // WithTx returns a Service that does all its work inside tx, the caller's
 // database transaction. See Store.WithTx.
 func (s *Service) WithTx(tx pgx.Tx) *Service {
-	return &Service{store: s.store.WithTx(tx)}
+	return &Service{store: s.store.WithTx(tx), user: s.user}
+}
+
+// As returns a Service that acts for a user: it only sees their wallets. The
+// Service without a user sees everything, for our own code, like tests.
+func (s *Service) As(user uuid.UUID) *Service {
+	return &Service{store: s.store, user: &user}
 }
 
 // currencyCode matches the shape of an ISO 4217 code, like USD or EUR.
@@ -56,7 +63,7 @@ var currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // CreateWallet opens a wallet for an owner, in one currency. An owner can
 // have one wallet per currency.
-func (s *Service) CreateWallet(ctx context.Context, ownerID, currency string) (*Account, error) {
+func (s *Service) CreateWallet(ctx context.Context, ownerID, currency string) (Account, error) {
 	var v apperr.ValidationError
 	owner, err := uuid.Parse(ownerID)
 	if err != nil || owner == uuid.Nil {
@@ -66,17 +73,17 @@ func (s *Service) CreateWallet(ctx context.Context, ownerID, currency string) (*
 		v.Add("currency", "must be a three-letter ISO 4217 code, like USD")
 	}
 	if err := v.Err(); err != nil {
-		return nil, err
+		return Account{}, err
 	}
 
 	// We support a currency when we have a settlement account to fund it.
 	_, err = s.store.SystemAccount(ctx, SettlementAccount, currency)
 	if errors.Is(err, ErrAccountNotFound) {
 		v.Add("currency", "unsupported currency")
-		return nil, v.Err()
+		return Account{}, v.Err()
 	}
 	if err != nil {
-		return nil, err
+		return Account{}, err
 	}
 
 	acc, err := s.store.CreateAccount(ctx, NewAccount{
@@ -87,25 +94,34 @@ func (s *Service) CreateWallet(ctx context.Context, ownerID, currency string) (*
 		NormalBalance: Credit,
 	})
 	if errors.Is(err, ErrAccountExists) {
-		return nil, fmt.Errorf("%w: owner already has a wallet in %s", apperr.ErrConflict, currency)
+		return Account{}, fmt.Errorf("%w: owner already has a wallet in %s", apperr.ErrConflict, currency)
 	}
 	return acc, err
 }
 
 // Wallet returns the wallet with the given ID.
-func (s *Service) Wallet(ctx context.Context, id uuid.UUID) (*Account, error) {
+func (s *Service) Wallet(ctx context.Context, id uuid.UUID) (Account, error) {
 	acc, err := s.store.Account(ctx, id)
-	if errors.Is(err, ErrAccountNotFound) || (err == nil && acc.Kind != KindWallet) {
-		// System accounts are ours: to a client, they don't exist.
-		return nil, ErrWalletNotFound
+	if errors.Is(err, ErrAccountNotFound) || (err == nil && !s.sees(acc)) {
+		// System accounts are ours, and other people's wallets are theirs: to
+		// this caller, they don't exist.
+		return Account{}, ErrWalletNotFound
 	}
 	return acc, err
 }
 
+// sees reports whether acc is a wallet this Service may see.
+func (s *Service) sees(acc Account) bool {
+	if acc.Kind != KindWallet {
+		return false
+	}
+	return s.user == nil || (acc.OwnerID != nil && *acc.OwnerID == *s.user)
+}
+
 // Balance returns a wallet's balance, derived from its entries.
-func (s *Service) Balance(ctx context.Context, id uuid.UUID) (*AccountBalance, error) {
+func (s *Service) Balance(ctx context.Context, id uuid.UUID) (AccountBalance, error) {
 	if _, err := s.Wallet(ctx, id); err != nil {
-		return nil, err
+		return AccountBalance{}, err
 	}
 	return s.store.Balance(ctx, id)
 }
@@ -113,13 +129,13 @@ func (s *Service) Balance(ctx context.Context, id uuid.UUID) (*AccountBalance, e
 // Deposit adds money from outside to a wallet. It posts a balanced
 // transaction: a debit to the settlement account, which now holds the money
 // at our bank, and a credit to the wallet, which now owes it to the customer.
-func (s *Service) Deposit(ctx context.Context, walletID uuid.UUID, amount Money) (*Transaction, error) {
+func (s *Service) Deposit(ctx context.Context, walletID uuid.UUID, amount Money) (Transaction, error) {
 	var v apperr.ValidationError
 	checkAmount(&v, amount.Amount)
 
 	w, err := s.Wallet(ctx, walletID)
 	if err != nil {
-		return nil, err
+		return Transaction{}, err
 	}
 	// The client must say which currency it means, so 500 can never quietly
 	// become 500 yen in a dollar wallet.
@@ -127,14 +143,14 @@ func (s *Service) Deposit(ctx context.Context, walletID uuid.UUID, amount Money)
 		v.Add("currency", "must match the wallet's currency, "+w.Currency)
 	}
 	if err := v.Err(); err != nil {
-		return nil, err
+		return Transaction{}, err
 	}
 
 	settlement, err := s.store.SystemAccount(ctx, SettlementAccount, w.Currency)
 	if err != nil {
 		// %v, not %w: a missing settlement account is our bug, so the client
 		// must get a 500, not a 404.
-		return nil, fmt.Errorf("settlement account for %s: %v", w.Currency, err)
+		return Transaction{}, fmt.Errorf("settlement account for %s: %v", w.Currency, err)
 	}
 	return s.store.PostTransaction(ctx, NewTransaction{
 		Description: "deposit",
@@ -173,13 +189,14 @@ func (s *Service) Transfer(ctx context.Context, fromID, toID string, amount Mone
 	if err != nil {
 		return Transfer{}, err
 	}
-	to, err := s.walletField(ctx, &v, "to", toID)
+	// Money can go to anyone's wallet: look the receiver up without a user.
+	to, err := (&Service{store: s.store}).walletField(ctx, &v, "to", toID)
 	if err != nil {
 		return Transfer{}, err
 	}
 
 	// Compare the wallets only when both exist.
-	if from != nil && to != nil {
+	if from.ID != uuid.Nil && to.ID != uuid.Nil {
 		switch {
 		case from.ID == to.ID:
 			v.Add("to", "must be a different wallet")
@@ -209,16 +226,16 @@ func (s *Service) Transfer(ctx context.Context, fromID, toID string, amount Mone
 // walletField loads the wallet that a request field names. A malformed or
 // unknown ID is a problem with that field, recorded in v: only unexpected
 // errors are returned.
-func (s *Service) walletField(ctx context.Context, v *apperr.ValidationError, field, id string) (*Account, error) {
+func (s *Service) walletField(ctx context.Context, v *apperr.ValidationError, field, id string) (Account, error) {
 	wid, err := uuid.Parse(id)
 	if err != nil {
 		v.Add(field, "must be a wallet ID")
-		return nil, nil
+		return Account{}, nil
 	}
 	w, err := s.Wallet(ctx, wid)
 	if errors.Is(err, ErrWalletNotFound) {
 		v.Add(field, "no such wallet")
-		return nil, nil
+		return Account{}, nil
 	}
 	return w, err
 }
@@ -232,7 +249,7 @@ const (
 // EntryPage is one page of a wallet's entries, newest first. NextCursor
 // fetches the page after it, and is empty on the last page.
 type EntryPage struct {
-	Entries    []*Entry
+	Entries    []Entry
 	NextCursor string
 }
 

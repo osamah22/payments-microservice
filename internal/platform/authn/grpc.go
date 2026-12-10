@@ -10,12 +10,14 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// UnaryInterceptor verifies coming grpc requests is
-// authenticated with a token.
+// UnaryInterceptor is Require, for gRPC. It only lets RPCs with a valid access
+// token through, sent as authorization: Bearer <token> in the metadata. RPCs
+// to the services named in public, like health checks, need no token.
 func (v *Verifier) UnaryInterceptor(public ...string) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler,
-	) (resp any, err error) {
+	) (any, error) {
+		// FullMethod looks like /wallet.v1.WalletService/GetBalance.
 		service, _, _ := strings.Cut(strings.TrimPrefix(info.FullMethod, "/"), "/")
 		if slices.Contains(public, service) {
 			return handler(ctx, req)
@@ -24,7 +26,7 @@ func (v *Verifier) UnaryInterceptor(public ...string) grpc.UnaryServerIntercepto
 		if len(values) != 1 || bearer(values[0]) == "" {
 			return nil, ErrMissingToken
 		}
-		id, err := v.Verify(values[0])
+		id, err := v.Verify(bearer(values[0]))
 		if err != nil {
 			slog.InfoContext(ctx, "access token refused", "err", err)
 			return nil, ErrInvalidToken
@@ -33,8 +35,8 @@ func (v *Verifier) UnaryInterceptor(public ...string) grpc.UnaryServerIntercepto
 	}
 }
 
-// WithToken returns a copy of the context with token added.
-// This is helpful service-to-service communication.
+// WithToken returns a copy of ctx that sends token with every gRPC call made
+// with it: the client's half of UnaryInterceptor.
 func WithToken(ctx context.Context, token string) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
 }

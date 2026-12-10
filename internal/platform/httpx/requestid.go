@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/osamah22/payments-microservice/internal/platform/logging"
+	"github.com/fiston-user/payments/internal/platform/logging"
 )
 
 // RequestIDHeader carries a request's ID between services, and back to clients.

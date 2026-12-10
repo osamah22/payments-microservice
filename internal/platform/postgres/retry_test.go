@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/fiston-user/payments/internal/platform/postgres"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/osamah22/payments-microservice/internal/platform/postgres"
 )
 
 func TestRetry(t *testing.T) {

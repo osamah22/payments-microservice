@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osamah22/payments-microservice/internal/auth"
+	"github.com/fiston-user/payments/internal/auth"
 )
 
 const password = "correct horse battery staple"

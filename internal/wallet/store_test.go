@@ -5,11 +5,11 @@ import (
 	"os"
 	"testing"
 
+	"github.com/fiston-user/payments/internal/platform/postgres"
+	"github.com/fiston-user/payments/internal/wallet"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/osamah22/payments-microservice/internal/platform/postgres"
-	"github.com/osamah22/payments-microservice/internal/wallet"
 )
 
 // newPool connects to the database in WALLET_TEST_DATABASE_URL. Without it the
